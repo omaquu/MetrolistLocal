@@ -233,6 +233,8 @@ object LinkHubRemote {
                 method == "POST" && pathOnly == "/volume" -> handleVolume(out, body)
                 method == "POST" && pathOnly == "/stop" -> withPlayer(out) { p -> p.stop() }
                 // ── Jonon valinta: hyppää tiettyyn biisiin jonossa ──
+                method == "POST" && pathOnly == "/queue/clear" -> handleQueueClear(out)
+                method == "POST" && pathOnly == "/queue/delete-index" -> handleQueueDeleteIndex(out, body)
                 method == "POST" && pathOnly == "/queue/select" -> {
                     val idx = extractNum(body, "index")?.toInt()
                     if (idx == null || idx < 0) {
@@ -660,6 +662,71 @@ object LinkHubRemote {
      * Body: {"items":[{"videoId","title","artist","duration","thumbnail"},...],"index":N}
      * — index puuttuessa lisätään nykyisen biisin perään.
      */
+    /**
+     * QUEUE/CLEAR: tyhjennä puhelinjono (LinkHub "unload" / "load only this list").
+     * Nykyinen biisi pysyy soimassa; muut rivit poistetaan.
+     */
+    private fun handleQueueClear(out: OutputStream) {
+        val s = service
+        if (s == null) {
+            respond(out, 503, """{"error":"soitin ei kaynnissa"}""")
+            return
+        }
+        try {
+            kotlinx.coroutines.runBlocking {
+                withContext(Dispatchers.Main) {
+                    val p = s.player
+                    val cur = p.currentMediaItemIndex
+                    // Poista hännästä keulaan (poisl. nykyinen) — vältetään indeksien muuttuminen
+                    for (i in p.mediaItemCount - 1 downTo 0) {
+                        if (i != cur) p.removeMediaItem(i)
+                    }
+                }
+            }
+            respond(out, 200, """{"ok":true,"cleared":true}""")
+        } catch (t: Throwable) {
+            Timber.tag(TAG).e(t, "queue/clear failed")
+            respond(out, 500, """{"error":"${t.message ?: "queue clear failed"}"}""")
+        }
+    }
+
+    /**
+     * QUEUE/DELETE-INDEX: poista yksi jonorivi indeksillä.
+     */
+    private fun handleQueueDeleteIndex(out: OutputStream, body: String) {
+        val s = service
+        if (s == null) {
+            respond(out, 503, """{"error":"soitin ei kaynnissa"}""")
+            return
+        }
+        val obj: JSONObject = try {
+            JSONObject(body)
+        } catch (t: Throwable) {
+            JSONObject()
+        }
+        try {
+            var removed = false
+            kotlinx.coroutines.runBlocking {
+                withContext(Dispatchers.Main) {
+                    val p = s.player
+                    val idx = obj.optInt("index", -1)
+                    if (idx >= 0 && idx < p.mediaItemCount) {
+                        p.removeMediaItem(idx)
+                        removed = true
+                    }
+                }
+            }
+            if (removed) {
+                respond(out, 200, """{"ok":true}""")
+            } else {
+                respond(out, 400, """{"error":"index ulkona jonosta"}""")
+            }
+        } catch (t: Throwable) {
+            Timber.tag(TAG).e(t, "queue/delete-index failed")
+            respond(out, 500, """{"error":"${t.message ?: "delete failed"}"}""")
+        }
+    }
+
     private fun handleQueueInsert(out: OutputStream, body: String) {
         val s = service
         if (s == null) {
